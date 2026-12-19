@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = __dirname;
+const web = path.join(root, 'web');
+const generated = path.join(web, 'voices', 'generated');
+const manifest = path.join(web, 'voice-cast.js');
+const cast = path.join(root, 'VOICE_CAST.md');
+const manifestPrefix = 'window.lastBellGeneratedVoices = ';
+const narrator = '내레이션';
+const usage = '사용법: ./gen-voice 이름 음성ID ["Fish Audio에 전달할 추가 프롬프트"]\n        ./gen-voice --sync [이름]';
+
+function gameVoiceData() {
+ const game = fs.readFileSync(path.join(web, 'game.js'), 'utf8');
+ const entry = /render\(\);\s*\}\)\(\);\s*$/;
+ if (!entry.test(game)) throw new Error('게임에서 대사 데이터를 읽을 수 없습니다.');
+ return vm.runInNewContext(game.replace(entry, `
+  return { N, PRE, R, studentIntroLine, studentInterviewClips, roleIntroLine, studentReplies, narratorClips };
+ })();`), {
+  document: { getElementById: () => ({ addEventListener() {} }) },
+  window: {},
+  localStorage: { getItem: () => null }
+ }, { timeout: 1000 });
+}
+
+async function fishRequest(url, options = {}) {
+ const response = await fetch(url, { ...options, signal: AbortSignal.timeout(120000) });
+ if (!response.ok) throw new Error(`Fish Audio 요청 실패 (HTTP ${response.status})`);
+ return response;
+}
+
+async function generateMp3(apiKey, id, text) {
+ const response = await fishRequest('https://api.fish.audio/v1/tts', {
+  method: 'POST',
+  headers: {
+   Authorization: 'Bearer ' + apiKey,
+   'Content-Type': 'application/json',
+   model: 's3-pro'
+  },
+  body: JSON.stringify({ text, reference_id: id, format: 'mp3' })
+ });
+ const audio = Buffer.from(await response.arrayBuffer());
+ const hasHeader = audio.subarray(0, 3).toString() === 'ID3' ||
+  (audio[0] === 0xff && (audio[1] & 0xe0) === 0xe0);
+ if (audio.length < 128 || !hasHeader) throw new Error('Fish Audio에서 유효한 MP3를 받지 못했습니다.');
+ return audio;
+}
+
+function readManifest() {
+ const source = fs.readFileSync(manifest, 'utf8').trim();
+ if (!source.startsWith(manifestPrefix) || !source.endsWith(';')) {
+  throw new Error('음성 목록 파일 형식이 바뀌었습니다.');
+ }
+ return JSON.parse(source.slice(manifestPrefix.length, -1));
+}
+
+function castRow(name) {
+ return name === narrator ? /^\| 내레이션 \(방송\) \|.*$/m : new RegExp(`^\\| \\d+ \\| ${name} \\|.*$`, 'm');
+}
+
+function updateCast(name, id, model, prefix) {
+ const row = castRow(name);
+ const source = fs.readFileSync(cast, 'utf8');
+ const previous = source.match(row)?.[0];
+ if (!previous) throw new Error(`${name}의 음성 매핑 행을 찾을 수 없습니다.`);
+ const cells = previous.split('|').slice(1, name === narrator ? 2 : 5);
+ const title = String(model.title || id).trim().replace(/[|\[\]\\\r\n]/g, ' ');
+ const example = name === narrator ? ['게임 첫 방송', 'first-morning'] : ['게임 자기소개', 'intro'];
+ const links = [`[${example[0]}](web/voices/${prefix}-${example[1]}.mp3)`];
+ const sample = model.samples?.find(item => /^https:\/\//.test(item.audio))?.audio;
+ if (sample) {
+  const url = encodeURI(sample).replace(/\(/g, '%28').replace(/\)/g, '%29');
+  links.unshift(`[Fish Audio 샘플](${url})`);
+ }
+ return source.replace(row, () =>
+  `|${cells.join('|')}| [${title}](https://fish.audio/m/${id}/) | \`${id}\` | ${links.join(' · ')} |`);
+}
+
+function voiceLines(data, name) {
+ if (name === narrator) return new Map(Array.from(data.narratorClips, ([text, clip]) => [clip, text]));
+ const index = data.N.indexOf(name);
+ return new Map([
+  ['intro', data.studentIntroLine(index)],
+  ...Object.keys(data.R).map(role => ['role-' + role, data.roleIntroLine(role)]),
+  ['teammates', '동료.'],
+  ...data.N.flatMap((student, i) => i === index ? [] : [['name-' + i, student + '.']]),
+  ['prefix', data.PRE[index]],
+  ...data.studentInterviewClips(index),
+  ...Array.from(data.studentReplies, ([line, clip]) => [clip, line])
+ ]);
+}
+
+function mappedId(name, source) {
+ const row = source.match(castRow(name))?.[0];
+ return row?.match(/`([a-f0-9]{32})`/i)?.[1]?.toLowerCase();
+}
+
+function getJobs(args, data, voices) {
+ const [command, value, ...directionParts] = args;
+ const names = [...data.N, narrator];
+ if (command === '--sync') {
+  if (directionParts.length || (value && !names.includes(value))) throw new Error(usage);
+  const source = fs.readFileSync(cast, 'utf8');
+  const jobs = (value ? [value] : names).flatMap(name => {
+   const id = mappedId(name, source);
+   return id ? [{ name, id, direction: voices[name]?.direction || '' }] : [];
+  });
+  if (value && !jobs.length) throw new Error(`${value}의 음성 ID를 매핑표에 등록하세요.`);
+  return jobs;
+ }
+ if (!names.includes(command) || !/^[a-f0-9]{32}$/i.test(value || '')) throw new Error(usage);
+ const direction = directionParts.join(' ').trim().replace(/^\[([\s\S]*)\]$/, '$1');
+ if (/[\[\]\r\n]/.test(direction)) throw new Error('추가 프롬프트는 대괄호 없이 한 줄로 입력하세요.');
+ return [{ name: command, id: value.toLowerCase(), direction }];
+}
+
+function clipPath(prefix, clip) {
+ return path.join(web, 'voices', prefix + '-' + clip + '.mp3');
+}
+
+async function syncVoice(job, data, voices, lock) {
+ const { name, id, direction } = job;
+ const lines = voiceLines(data, name);
+ const old = voices[name];
+ const reuse = old?.id === id && old.direction === direction;
+ const changed = new Set();
+ for (const [clip, text] of lines) {
+  if (!reuse || old.lines[clip] !== text || !fs.existsSync(clipPath(old.prefix, clip))) changed.add(clip);
+ }
+ if (!changed.size && Object.keys(old?.lines || {}).length === lines.size) {
+  console.log(`${name}: 변경 없음`);
+  return;
+ }
+
+ const apiKey = process.env.FISH_AUDIO_API_KEY || process.env.FISH_API_KEY;
+ if (changed.size && !apiKey) throw new Error('환경 변수 FISH_AUDIO_API_KEY에 Fish Audio API 키를 설정하세요.');
+ const model = await (await fishRequest(`https://api.fish.audio/model/${id}`)).json();
+ const folder = name === narrator ? 'narrator-' : `student-${data.N.indexOf(name)}-`;
+ const directory = fs.mkdtempSync(path.join(generated, folder));
+ const prefix = `generated/${path.basename(directory)}/voice`;
+ let published = false;
+ try {
+  const nextCast = updateCast(name, id, model, prefix);
+  let count = 0;
+  for (const [clip, line] of lines) {
+   const destination = clipPath(prefix, clip);
+   if (!changed.has(clip)) {
+    fs.copyFileSync(clipPath(old.prefix, clip), destination);
+    continue;
+   }
+   const text = direction ? `[${direction}] ${line}` : line;
+   fs.writeFileSync(destination, await generateMp3(apiKey, id, text));
+   console.log(`${name} [${++count}/${changed.size}] ${clip}`);
+  }
+  voices[name] = { prefix, id, direction, lines: Object.fromEntries(lines) };
+  const nextManifest = path.join(lock, 'voice-cast.js');
+  const nextCastFile = path.join(lock, 'VOICE_CAST.md');
+  fs.writeFileSync(nextManifest, manifestPrefix + JSON.stringify(voices, null, 1) + ';\n');
+  fs.writeFileSync(nextCastFile, nextCast);
+  fs.renameSync(nextManifest, manifest);
+  published = true;
+  fs.renameSync(nextCastFile, cast);
+  console.log(`${name}: ${changed.size}개 생성, ${lines.size - changed.size}개 재사용`);
+ } finally {
+  if (!published) fs.rmSync(directory, { recursive: true, force: true });
+ }
+}
+
+async function main() {
+ const args = process.argv.slice(2);
+ if (!args.length || args[0] === '--help' || args[0] === '-h') {
+  console.log(usage);
+  return;
+ }
+ const data = gameVoiceData();
+ const lock = path.join(root, '.gen-voice.lock');
+ try {
+  fs.mkdirSync(lock);
+ } catch (error) {
+  if (error.code === 'EEXIST') throw new Error('다른 음성 생성 작업이 진행 중입니다.');
+  throw error;
+ }
+ try {
+  const voices = readManifest();
+  const jobs = getJobs(args, data, voices);
+  fs.mkdirSync(generated, { recursive: true });
+  for (const job of jobs) await syncVoice(job, data, voices, lock);
+ } finally {
+  fs.rmSync(lock, { recursive: true, force: true });
+ }
+}
+
+main().catch(error => {
+ console.error(error.message);
+ process.exitCode = 1;
+});
