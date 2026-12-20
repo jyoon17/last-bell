@@ -6497,8 +6497,8 @@ window.lastBellGeneratedVoices = {
   }
  },
  "최재혁": {
-  "prefix": "generated/student-20-sBU4eK/voice",
-  "id": "59da246e22044c599a54c1b2a689dba4",
+  "prefix": "generated/student-20-KpGKls/voice",
+  "id": "d5fb36c677a742f5866126b5116fef2f",
   "direction": "중학교 학생, 의심 많음, 남의 말을 쉽게 믿지 않고 재차 확인한다.",
   "directionOverride": "",
   "generatedDirection": "중학교 학생, 의심 많음, 남의 말을 쉽게 믿지 않고 재차 확인한다.",
@@ -6791,8 +6791,8 @@ window.lastBellGeneratedVoices = {
   }
  },
  "김태양": {
-  "prefix": "generated/student-5-FD0eRu/voice",
-  "id": "b032c005057e4af6a531c256e2f0169a",
+  "prefix": "generated/student-5-mJo519/voice",
+  "id": "cf29a0584a4341259729577595fe96a3",
   "direction": "중학교 학생, 책임감, 친구를 보호하고 약속을 중요하게 여긴다.",
   "directionOverride": "",
   "generatedDirection": "중학교 학생, 책임감, 친구를 보호하고 약속을 중요하게 여긴다.",

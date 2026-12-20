@@ -82,7 +82,7 @@ let playingVoice = null;
 let pendingVoice = null;
 let generatedVoiceUrl = null;
 let voiceLoading = false;
-let voiceRouteMissing = false;
+let voiceApiUnavailable = false;
 const generatedVoices = new Map();
 const dialogueVoiceParts = new Map([
  ['according', '에 따르면'],
@@ -360,7 +360,7 @@ async function speakGeneratedVoice(speaker, text, fallback){
     signal:request.signal
    });
    const isAudio = response.headers.get('Content-Type')?.startsWith('audio/');
-   if([404,405,501].includes(response.status) || (response.ok && !isAudio)) voiceRouteMissing = true;
+   if([402,404,405,501].includes(response.status) || (response.ok && !isAudio)) voiceApiUnavailable = true;
    if(!response.ok || !isAudio) throw new Error('HTTP '+response.status);
    audio = await response.blob();
    if(pendingVoice !== request) return;
@@ -405,7 +405,7 @@ function speak(){
  const staticStudentClips = S.speaker == null ? [] : studentLineClips(false);
  const hasFixedVoice = S.speaker == null ? narration.length && narration.every(clip => !clip.startsWith('records-')) :
   staticStudentClips.length && staticStudentClips[0] !== 'role-mafia';
- if(!voiceRouteMissing && /^https?:$/.test(window.location?.protocol) &&
+ if(!voiceApiUnavailable && /^https?:$/.test(window.location?.protocol) &&
     voiceCatalog[speaker]?.id && !hasFixedVoice){
   return speakGeneratedVoice(speaker, normalizeDialogueLine(S.line).replace(/^\(나\) /,''), fallback);
  }

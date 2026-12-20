@@ -47,7 +47,10 @@ export async function handleVoice(request, {apiKey, loadVoices, onTiming}) {
    body: JSON.stringify({text: input, reference_id: voice.id, format: 'mp3'}),
    signal: controller.signal
   });
-  if (!upstream.ok || !upstream.body) return new Response(null, {status: upstream.status === 429 ? 429 : 502});
+  if (!upstream.ok || !upstream.body) {
+   const status = [402, 429].includes(upstream.status) ? upstream.status : 502;
+   return new Response(null, {status});
+  }
   const chunks = [];
   const audioReader = upstream.body.getReader();
   let first;
