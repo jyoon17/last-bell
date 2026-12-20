@@ -4,22 +4,26 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {createHash} = require('node:crypto');
+const {setTimeout: delay} = require('node:timers/promises');
 
 const root = __dirname;
 const web = path.join(root, 'web');
 const generated = path.join(web, 'voices', 'generated');
 const manifest = path.join(web, 'voice-cast.js');
 const cast = path.join(root, 'VOICE_CAST.md');
+const work = path.join(root, '.voice-work');
 const manifestPrefix = 'window.lastBellGeneratedVoices = ';
 const narrator = '내레이션';
-const usage = '사용법: ./gen-voice 이름 음성ID ["Fish Audio에 전달할 추가 프롬프트"]\n        ./gen-voice --sync [이름]';
+const usage = '사용법: ./gen-voice 이름 음성ID ["Fish Audio에 전달할 추가 프롬프트"]\n        ./gen-voice --sync [이름]\n        ./gen-voice --plan [이름]';
+let fishRetryAt = 0;
 
 function gameVoiceData() {
  const game = fs.readFileSync(path.join(web, 'game.js'), 'utf8');
  const entry = /render\(\);\s*\}\)\(\);\s*$/;
  if (!entry.test(game)) throw new Error('게임에서 대사 데이터를 읽을 수 없습니다.');
  return vm.runInNewContext(game.replace(entry, `
-  return { N, PRE, R, studentIntroLine, studentInterviewClips, roleIntroLine, studentReplies, narratorClips };
+  return { N, T, D, PRE, R, studentIntroLine, studentInterviewClips, roleIntroLine, studentReplies, narratorClips, dialogueVoiceParts };
  })();`), {
   document: { getElementById: () => ({ addEventListener() {} }) },
   window: {},
@@ -28,9 +32,23 @@ function gameVoiceData() {
 }
 
 async function fishRequest(url, options = {}) {
- const response = await fetch(url, { ...options, signal: AbortSignal.timeout(120000) });
- if (!response.ok) throw new Error(`Fish Audio 요청 실패 (HTTP ${response.status})`);
- return response;
+ for (let attempt = 1; ; attempt++) {
+  while (fishRetryAt > Date.now()) await delay(fishRetryAt-Date.now());
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(120000) });
+  if (response.ok) return response;
+  if (attempt >= 5 || ![429, 502, 503, 504].includes(response.status)) {
+   throw new Error(`Fish Audio 요청 실패 (HTTP ${response.status})`);
+  }
+  const retry = response.headers.get('Retry-After');
+  const wait = retry && /^\d+$/.test(retry) ? Number(retry)*1000 : Date.parse(retry)-Date.now();
+  await response.body?.cancel();
+  if (response.status === 429) {
+   if (fishRetryAt <= Date.now()) console.log('Fish Audio 요청 제한에 걸려 잠시 기다립니다.');
+   fishRetryAt = Math.max(fishRetryAt, Date.now()+Math.max(wait || 0, 8000*attempt));
+  } else {
+   await delay(Math.max(wait || 0, attempt*1000));
+  }
+ }
 }
 
 async function generateMp3(apiKey, id, text) {
@@ -62,7 +80,11 @@ function castRow(name) {
  return name === narrator ? /^\| 내레이션 \(방송\) \|.*$/m : new RegExp(`^\\| \\d+ \\| ${name} \\|.*$`, 'm');
 }
 
-function updateCast(name, id, model, prefix) {
+function markdownPrompt(direction) {
+ return direction.replace(/[\\|`*_<>]/g, '\\$&');
+}
+
+function updateCast({name, id, direction}, model, prefix) {
  const row = castRow(name);
  const source = fs.readFileSync(cast, 'utf8');
  const previous = source.match(row)?.[0];
@@ -77,7 +99,7 @@ function updateCast(name, id, model, prefix) {
   links.unshift(`[Fish Audio 샘플](${url})`);
  }
  return source.replace(row, () =>
-  `|${cells.join('|')}| [${title}](https://fish.audio/m/${id}/) | \`${id}\` | ${links.join(' · ')} |`);
+  `|${cells.join('|')}| [${title}](https://fish.audio/m/${id}/) | \`${id}\` | ${markdownPrompt(direction)} | ${links.join(' · ')} |`);
 }
 
 function voiceLines(data, name) {
@@ -87,10 +109,11 @@ function voiceLines(data, name) {
   ['intro', data.studentIntroLine(index)],
   ...Object.keys(data.R).map(role => ['role-' + role, data.roleIntroLine(role)]),
   ['teammates', '동료.'],
-  ...data.N.flatMap((student, i) => i === index ? [] : [['name-' + i, student + '.']]),
+  ...data.N.map((student, i) => ['name-' + i, student + '.']),
   ['prefix', data.PRE[index]],
   ...data.studentInterviewClips(index),
-  ...Array.from(data.studentReplies, ([line, clip]) => [clip, line])
+  ...Array.from(data.studentReplies, ([line, clip]) => [clip, line]),
+  ...data.dialogueVoiceParts
  ]);
 }
 
@@ -99,64 +122,105 @@ function mappedId(name, source) {
  return row?.match(/`([a-f0-9]{32})`/i)?.[1]?.toLowerCase();
 }
 
+function voiceJob(data, name, id, directionOverride) {
+ const index = data.N.indexOf(name);
+ const description = directionOverride || (index < 0 ? '' : data.T[index]+', '+data.D[index]);
+ const direction = index < 0 ? description : '중학교 학생, '+description;
+ return {name, id, direction, directionOverride};
+}
+
 function getJobs(args, data, voices) {
  const [command, value, ...directionParts] = args;
  const names = [...data.N, narrator];
- if (command === '--sync') {
+ if (command === '--sync' || command === '--plan') {
   if (directionParts.length || (value && !names.includes(value))) throw new Error(usage);
   const source = fs.readFileSync(cast, 'utf8');
   const jobs = (value ? [value] : names).flatMap(name => {
    const id = mappedId(name, source);
-   return id ? [{ name, id, direction: voices[name]?.direction || '' }] : [];
+   const override = voices[name]?.directionOverride ?? voices[name]?.direction ?? '';
+   return id ? [voiceJob(data, name, id, override)] : [];
   });
   if (value && !jobs.length) throw new Error(`${value}의 음성 ID를 매핑표에 등록하세요.`);
   return jobs;
  }
  if (!names.includes(command) || !/^[a-f0-9]{32}$/i.test(value || '')) throw new Error(usage);
- const direction = directionParts.join(' ').trim().replace(/^\[([\s\S]*)\]$/, '$1');
- if (/[\[\]\r\n]/.test(direction)) throw new Error('추가 프롬프트는 대괄호 없이 한 줄로 입력하세요.');
- return [{ name: command, id: value.toLowerCase(), direction }];
+ const override = directionParts.join(' ').trim().replace(/^\[([\s\S]*)\]$/, '$1').trim();
+ if (/[\[\]\r\n]/.test(override)) throw new Error('추가 프롬프트는 대괄호 없이 한 줄로 입력하세요.');
+ return [voiceJob(data, command, value.toLowerCase(), override)];
 }
 
 function clipPath(prefix, clip) {
  return path.join(web, 'voices', prefix + '-' + clip + '.mp3');
 }
 
+function changedClips(job, lines, old) {
+ const reuse = old?.id === job.id && (old.generatedDirection ?? old.direction) === job.direction;
+ return new Set([...lines].filter(([clip, text]) =>
+  !reuse || old.lines[clip] !== text || !fs.existsSync(clipPath(old.prefix, clip))
+ ).map(([clip]) => clip));
+}
+
+function stagingDirectory(job, lines) {
+ const key = createHash('sha256').update(JSON.stringify([job.name, job.id, job.direction, [...lines]])).digest('hex');
+ return path.join(work, key);
+}
+
+async function prepareClips(job, lines, old, changed, apiKey, staging) {
+ const queue = [...lines];
+ let failure, count = 0;
+ await Promise.all(Array.from({length: 3}, async () => {
+  while (queue.length && !failure) {
+   const [clip, line] = queue.shift();
+   const destination = path.join(staging, 'voice-' + clip + '.mp3');
+   try {
+    if (fs.existsSync(destination)) continue;
+    if (!changed.has(clip)) {
+     fs.copyFileSync(clipPath(old.prefix, clip), destination);
+     continue;
+    }
+    const text = job.direction ? `[${job.direction}] ${line}` : line;
+    fs.writeFileSync(destination+'.tmp', await generateMp3(apiKey, job.id, text));
+    fs.renameSync(destination+'.tmp', destination);
+    console.log(`${job.name}: ${++count}개 합성 (${clip})`);
+   } catch (error) {
+    failure = error;
+   }
+  }
+ }));
+ if (failure) throw failure;
+ return count;
+}
+
 async function syncVoice(job, data, voices, lock) {
- const { name, id, direction } = job;
+ const { name, id, direction, directionOverride } = job;
  const lines = voiceLines(data, name);
  const old = voices[name];
- const reuse = old?.id === id && old.direction === direction;
- const changed = new Set();
- for (const [clip, text] of lines) {
-  if (!reuse || old.lines[clip] !== text || !fs.existsSync(clipPath(old.prefix, clip))) changed.add(clip);
- }
+ const changed = changedClips(job, lines, old);
  if (!changed.size && Object.keys(old?.lines || {}).length === lines.size) {
+  if (old.directionOverride !== directionOverride || old.direction !== direction) {
+   Object.assign(old, {direction, directionOverride, generatedDirection: direction});
+   const nextManifest = path.join(lock, 'voice-cast.js');
+   fs.writeFileSync(nextManifest, manifestPrefix + JSON.stringify(voices, null, 1) + ';\n');
+   fs.renameSync(nextManifest, manifest);
+  }
   console.log(`${name}: 변경 없음`);
   return;
  }
 
  const apiKey = process.env.FISH_AUDIO_API_KEY || process.env.FISH_API_KEY;
  if (changed.size && !apiKey) throw new Error('환경 변수 FISH_AUDIO_API_KEY에 Fish Audio API 키를 설정하세요.');
+ const staging = stagingDirectory(job, lines);
+ fs.mkdirSync(staging, {recursive: true});
  const model = await (await fishRequest(`https://api.fish.audio/model/${id}`)).json();
+ const count = await prepareClips(job, lines, old, changed, apiKey, staging);
  const folder = name === narrator ? 'narrator-' : `student-${data.N.indexOf(name)}-`;
  const directory = fs.mkdtempSync(path.join(generated, folder));
  const prefix = `generated/${path.basename(directory)}/voice`;
  let published = false;
  try {
-  const nextCast = updateCast(name, id, model, prefix);
-  let count = 0;
-  for (const [clip, line] of lines) {
-   const destination = clipPath(prefix, clip);
-   if (!changed.has(clip)) {
-    fs.copyFileSync(clipPath(old.prefix, clip), destination);
-    continue;
-   }
-   const text = direction ? `[${direction}] ${line}` : line;
-   fs.writeFileSync(destination, await generateMp3(apiKey, id, text));
-   console.log(`${name} [${++count}/${changed.size}] ${clip}`);
-  }
-  voices[name] = { prefix, id, direction, lines: Object.fromEntries(lines) };
+  const nextCast = updateCast(job, model, prefix);
+  for (const clip of lines.keys()) fs.copyFileSync(path.join(staging, 'voice-'+clip+'.mp3'), clipPath(prefix, clip));
+  voices[name] = { prefix, id, direction, directionOverride, generatedDirection: direction, lines: Object.fromEntries(lines) };
   const nextManifest = path.join(lock, 'voice-cast.js');
   const nextCastFile = path.join(lock, 'VOICE_CAST.md');
   fs.writeFileSync(nextManifest, manifestPrefix + JSON.stringify(voices, null, 1) + ';\n');
@@ -164,7 +228,8 @@ async function syncVoice(job, data, voices, lock) {
   fs.renameSync(nextManifest, manifest);
   published = true;
   fs.renameSync(nextCastFile, cast);
-  console.log(`${name}: ${changed.size}개 생성, ${lines.size - changed.size}개 재사용`);
+  fs.rmSync(staging, {recursive: true, force: true});
+  console.log(`${name}: ${count}개 생성, ${lines.size - count}개 재사용`);
  } finally {
   if (!published) fs.rmSync(directory, { recursive: true, force: true });
  }
@@ -177,6 +242,16 @@ async function main() {
   return;
  }
  const data = gameVoiceData();
+ if (args[0] === '--plan') {
+  const voices = readManifest();
+  const jobs = getJobs(args, data, voices);
+  for (const job of jobs) {
+   const lines = voiceLines(data, job.name);
+   const changed = changedClips(job, lines, voices[job.name]).size;
+   console.log(`${job.name}: ${changed}개 합성 예정, ${lines.size - changed}개 재사용`);
+  }
+  return;
+ }
  const lock = path.join(root, '.gen-voice.lock');
  try {
   fs.mkdirSync(lock);

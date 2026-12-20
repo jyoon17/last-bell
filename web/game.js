@@ -24,7 +24,7 @@ const choose=a=>a.length?a[Math.floor(Math.random()*a.length)]:null, shuffle=a=>
 const alive=()=>I.filter(i=>S.p[i].alive), npc=()=>alive().filter(i=>i!==S.me), mafs=()=>alive().filter(i=>S.p[i].role==='mafia'), live=i=>i!=null&&S.p[i]?.alive, name=i=>N[i]||'교내 방송', own=()=>S.p[S.me], cby=id=>S.clues.find(c=>c.id===id), seen=()=>S.clues.filter(c=>c.found.includes(S.me)||c.public), current=()=>S.clues.filter(c=>c.day===S.day);
 function store(){try{localStorage.setItem(CFG,JSON.stringify(settings));if(S)localStorage.setItem(K,JSON.stringify(S));saveOK=true}catch(e){saveOK=false}}
 try{resume=JSON.parse(localStorage.getItem(K)||'null');if(resume?.v!==52||resume.p?.length!==24)resume=null;Object.assign(settings,JSON.parse(localStorage.getItem(CFG)||'{}'))}catch(e){saveOK=false}
-function sound(type='tap'){
+function sound(type){
  if(!settings.sound)return;
  try{
   const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
@@ -32,15 +32,30 @@ function sound(type='tap'){
   function play(){
    const base=audio.currentTime+.035;
    if(type==='walk'){
-    // Each footstep combines a heel impact, shoe scuff, and a brief low-frequency body.
-    for(let i=0;i<4;i++){
-     const t=base+i*.185,len=Math.floor(audio.sampleRate*.18),buf=audio.createBuffer(1,len,audio.sampleRate),d=buf.getChannelData(0);
-     let prev=0;for(let k=0;k<len;k++){let x=k/audio.sampleRate;prev=.72*prev+.28*(Math.random()*2-1);d[k]=prev*Math.exp(-x*22)*(.55+.45*Math.sin(Math.PI*Math.min(x/.025,1)*.5));}
-     const src=audio.createBufferSource(),f=audio.createBiquadFilter(),g=audio.createGain();src.buffer=buf;f.type='lowpass';f.frequency.value=1250+i*80;g.gain.value=.82;src.connect(f);f.connect(g);g.connect(audio.destination);src.start(t);
-     const o=audio.createOscillator(),h=audio.createGain();o.type='sine';o.frequency.setValueAtTime(105+i*3,t);o.frequency.exponentialRampToValueAtTime(45,t+.09);h.gain.setValueAtTime(.001,t);h.gain.linearRampToValueAtTime(.20,t+.009);h.gain.exponentialRampToValueAtTime(.001,t+.12);o.connect(h);h.connect(audio.destination);o.start(t);o.stop(t+.14);
-    }return;
+    // Shape soft shoe scuffs with a gradual attack and fade.
+    for(let i=0;i<3;i++){
+     const frames=Math.floor(audio.sampleRate*.15);
+     const buffer=audio.createBuffer(1,frames,audio.sampleRate);
+     const samples=buffer.getChannelData(0);
+     for(let frame=0;frame<frames;frame++){
+      const progress=frame/frames;
+      const envelope=Math.sin(Math.PI*progress)**2;
+      samples[frame]=(Math.random()*2-1)*envelope;
+     }
+     const source=audio.createBufferSource(), filter=audio.createBiquadFilter(), volume=audio.createGain();
+     source.buffer=buffer;
+     filter.type='bandpass';
+     filter.frequency.value=i%2===0?660:780;
+     filter.Q.value=.55;
+     volume.gain.value=i%2===0?.11:.085;
+     source.connect(filter);
+     filter.connect(volume);
+     volume.connect(audio.destination);
+     source.start(base+i*.23);
+    }
+    return;
    }
-   const ts=type==='bell'?[0,.23,.46]:[0];ts.forEach((d,i)=>{let o=audio.createOscillator(),g=audio.createGain(),t=base+d;o.type='sine';o.frequency.setValueAtTime(type==='bell'?440+i*110:650,t);g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.055,t+.015);g.gain.exponentialRampToValueAtTime(.0001,t+(type==='bell'?.5:.09));o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+(type==='bell'?.52:.12))});
+   [0,.23,.46].forEach((d,i)=>{let o=audio.createOscillator(),g=audio.createGain(),t=base+d;o.type='sine';o.frequency.setValueAtTime(440+i*110,t);g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.055,t+.015);g.gain.exponentialRampToValueAtTime(.0001,t+(type==='bell'?.5:.09));o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+.52)});
   }
   if(audio.state==='suspended')audio.resume().then(play).catch(()=>{});else play();
  }catch(e){}
@@ -59,6 +74,81 @@ const studentReplies = new Map([
 ]);
 const voiceRate = 1.3;
 let playingVoice = null;
+let pendingVoice = null;
+let generatedVoiceUrl = null;
+let voiceLoading = false;
+let voiceRouteMissing = false;
+const generatedVoices = new Map();
+const dialogueVoiceParts = new Map([
+ ['according', '에 따르면'],
+ ['time-first', '첫 종 직전'],
+ ['time-night', '어젯밤'],
+ ['record-end', '의 이동이 확인된다.'],
+ ['mismatch', '두 장소가 달라. 이유가 뭐야?'],
+ ['match', '두 내용은 일치해. 혹시 추가로 확인할 사람이 있어?'],
+ ['previous-vote', '지난 투표에서'],
+ ['previous-vote-end', '에게 투표했지. 어떤 증언을 근거로 결정했는지 말해 줄래?'],
+ ['no-proof-yet', '아직'],
+ ['no-proof', '에 관한 물증이 없어.'],
+ ['ask-place', '어디에 있었는지 먼저 알려 줄래?'],
+ ['witness-record', '학생 목격 기록:'],
+ ['witness-seen', '보았다.'],
+ ['witness-statement', '의 목격 증언'],
+ ['witness-end', '봤다고 증언했다.'],
+ ['record-here', '여기'],
+ ['record-exists', '기록이 있어.'],
+ ['verify-mismatch', '진술과 기록이 다르지만, 아직 거짓말의 이유는 확인해야 해.'],
+ ['verify-match', '기록과 진술은 일치해. 이 학생을 의심할 근거로 쓰면 안 돼.'],
+ ['your-statement', '네 진술을'],
+ ['compare-public', '공개된 기록과 비교해 보자.'],
+ ['find-witness', '그곳에서 널 본 사람이 있는지 확인해 보자.'],
+ ['my-place', '내가 말한 장소는'],
+ ['no-record-yet', '아직 기록이 없으니 그때 나와 같은 장소에 있던 사람을 찾아보자.'],
+ ['checked-too', '도 확인했어.'],
+ ['additional-mismatch', '진술과 장소가 달라. 둘 중 무엇이 정확한지 조사하자.'],
+ ['additional-match', '진술과 장소가 일치해. 이 근거로는 의심하기 어려워.'],
+ ['direct-witness', '나도 그때'],
+ ['saw-object', '을 직접 봤어.'],
+ ['saw-vowel', '를 직접 봤어.'],
+ ['witness-mismatch', '주장한 장소와 달라. 이유는 아직 모르겠어.'],
+ ['witness-match', '말한 장소는 맞아. 그 점은 확실해.'],
+ ['did-not-see', '나는 그 장면을 보지 못했어.'],
+ ['only-data', '우리가 가진 자료는'],
+ ['only-statement', '와 진술뿐이야.'],
+ ['only-statement-final', '과 진술뿐이야.'],
+ ['no-public-record', '아직 공개된 기록이 없어.'],
+ ['wait-for-proof', '추가 증거가 나오기 전까지 판단을 보류하자.'],
+ ['subject-final', '은'],
+ ['subject-vowel', '는'],
+ ['object-final', '을'],
+ ['object-vowel', '를'],
+ ['share-start', '좋아.'],
+ ['share-found-final', '을 찾았어.'],
+ ['share-found-vowel', '를 찾았어.'],
+ ['claim-title', '의 장소 진술'],
+ ['oral-claim-title', '의 구두 진술'],
+ ['claim-description', '의 진술:'],
+ ...A.flatMap((area, i) => [
+  ['at-'+i, area+'에서'],
+  ['said-'+i, '그런데 너는 '+area+'에 있었다고 했어.'],
+  ['save-place-'+i, area+'으로 기록할게.'],
+  ['my-place-'+i, area+'야.'],
+  ['record-place-'+i, '기록에는 '+area+'라고 적혀 있다는 건 알겠어. 그 기록이 정확한지 다른 사람에게 확인해 줘.'],
+  ['public-place-'+i, '공개된 기록도 '+area+'로 되어 있어. 다른 단서도 확인하자.'],
+  ['witness-place-'+i, area+'에 있었고'],
+  ['claim-place-'+i, area+'에 있었다.']
+ ]),
+ ...[...new Set(CATALOG.flatMap(titles => titles.filter((_, i) => i%3 !== 2)))]
+  .map((title, i) => ['title-'+i, title]),
+ ...[...new Set(CATALOG.flatMap(titles => titles.filter((_, i) => i%3 === 2)))]
+  .map((title, i) => ['claim-record-title-'+i, title])
+]);
+const dialogueVoiceTokens = [
+ ...dialogueVoiceParts,
+ ...Array.from(studentReplies, ([line, clip]) => [clip, line]),
+ ...N.map((name, i) => ['name-'+i, name])
+]
+ .sort((a, b) => b[1].length-a[1].length);
 const narratorClips = new Map([
  ['방과 후. 교실에 24명의 학생이 모였다. 세 명의 마피아를 찾아야 한다.', 'first-morning'],
  ['자기소개가 끝났다. 이제 학교에서 확보한 기록과 각자의 진술을 확인하며 오전 토론을 시작한다.', 'intro-finish'],
@@ -69,11 +159,20 @@ const narratorClips = new Map([
 ]);
 
 function stopVoice(){
+ const request = pendingVoice;
+ pendingVoice = null;
+ request?.abort();
+ voiceLoading = false;
  if(playingVoice){
   playingVoice.onended = null;
   playingVoice.onerror = null;
+  playingVoice.onplaying = null;
   playingVoice.pause();
   playingVoice = null;
+ }
+ if(generatedVoiceUrl){
+  URL.revokeObjectURL(generatedVoiceUrl);
+  generatedVoiceUrl = null;
  }
  window.speechSynthesis?.cancel();
 }
@@ -85,7 +184,7 @@ function studentClips(){
  return studentLineClips().map(clip => voice+'-'+clip);
 }
 
-function studentLineClips(){
+function studentLineClips(includeDynamic=true){
  if(S.phase === 'role' && S.speaker === S.me){
   const role = own().role;
   if(role !== 'mafia') return ['role-'+role];
@@ -94,44 +193,191 @@ function studentLineClips(){
  }
  const text = S.line.replace(/^\(나\) /, '');
  if(text === studentIntroLine(S.speaker)) return ['intro'];
- if(S.phase === 'invest' && S.interview === S.speaker){
+ if(includeDynamic && S.phase === 'invest' && S.interview === S.speaker){
   const interviewClip = studentInterviewClips(S.speaker).find(([, line]) => line === text)?.[0];
   if(interviewClip && voiceCatalog[N[S.speaker]]?.lines?.[interviewClip] === text) return [interviewClip];
  }
  const prefix = PRE[S.speaker]+' ';
- const reply = text.startsWith(prefix) && studentReplies.get(text.slice(prefix.length));
- return reply ? ['prefix', reply] : [];
+ const prefixed = text.startsWith(prefix);
+ const body = prefixed ? text.slice(prefix.length) : text;
+ const reply = studentReplies.get(body);
+ const inInterview = S.phase === 'invest' && S.interview === S.speaker;
+ if(reply && (prefixed || inInterview)) return prefixed ? ['prefix', reply] : [reply];
+ if(includeDynamic && (inInterview || (prefixed && (S.phase === 'am' || S.phase === 'pm')))){
+  return fragmentedStudentClips(body, voiceCatalog[N[S.speaker]]?.lines, prefixed);
+ }
+ return [];
+}
+
+function hasFinalConsonant(letter){
+ return /^[가-힣]$/.test(letter) && (letter.charCodeAt(0)-0xac00)%28 !== 0;
+}
+
+function withParticle(value, final, vowel){
+ const lastLetter = value.trimEnd().replace(/[」』”’]+$/, '').at(-1);
+ const hasFinal = hasFinalConsonant(lastLetter);
+ const usesRo = final === '으로' && hasFinal && (lastLetter.charCodeAt(0)-0xac00)%28 === 8;
+ return value+(hasFinal&&!usesRo?final:vowel);
+}
+
+const particleForms = {
+ '을(를)':['을','를'], '은(는)':['은','는'], '이(가)':['이','가'],
+ '와(과)':['과','와'], '과(와)':['과','와'],
+ '과':['과','와'], '와':['과','와'], '을':['을','를'], '를':['을','를'],
+ '은':['은','는'], '는':['은','는'], '이':['이','가'], '가':['이','가']
+};
+
+function normalizeVoiceParticles(text){
+ return text
+  .replace(/([가-힣])(을\(를\)|은\(는\)|이\(가\)|와\(과\)|과\(와\))/g,
+   (_, letter, particle) => withParticle(letter,...particleForms[particle]))
+  .replace(/(「[^」]+」)([과와을를은는이가])(?=\s|[.,!?]|$)/g,
+   (_, title, particle) => withParticle(title,...particleForms[particle]));
+}
+
+function normalizeSavedShareLine(text){
+ if(typeof text !== 'string') return text;
+ return text.replace(/(좋아\. [^.!?\n]+?)([가-힣])[을를]( 찾았어\.)/,
+  (_, start, letter, end) => start+letter+(hasFinalConsonant(letter)?'을':'를')+end);
+}
+
+function normalizeDialogueLine(text){
+ return typeof text === 'string' ? normalizeVoiceParticles(normalizeSavedShareLine(text)) : text;
+}
+
+function fragmentedStudentClips(text, available, prefixed=true){
+ const keys = prefixed ? ['prefix'] : [];
+ if(!available) return [];
+ let remaining = normalizeVoiceParticles(text).replace(/[「」]/g, '').trim();
+ while(remaining){
+  const token = dialogueVoiceTokens.find(([, part]) => remaining.startsWith(part));
+  if(!token) return [];
+  const [key, part] = token;
+  if(available[key] !== (key.startsWith('name-') ? part+'.' : part)) return [];
+  keys.push(key);
+  remaining = remaining.slice(part.length).replace(/^,/, '').trimStart();
+ }
+ return keys;
+}
+
+function playVoiceFiles(files, fallback, onPlaying){
+ const clip = new Audio(files[0]);
+ playingVoice = clip;
+ let currentIndex = 0;
+ function playClip(index){
+  currentIndex = index;
+  if(index) clip.src = files[index];
+  clip.playbackRate = voiceRate;
+  function onError(error){
+   if(playingVoice !== clip || currentIndex !== index) return;
+   console.warn('더빙 파일을 재생하지 못했습니다.', files[index], error?.name || clip.error?.code);
+   stopVoice();
+   fallback();
+  }
+  clip.onplaying = () => {
+   if(playingVoice !== clip) return;
+   clip.onplaying = null;
+   onPlaying?.();
+  };
+  clip.onerror = onError;
+  clip.onended = () => {
+   if(playingVoice !== clip || currentIndex !== index) return;
+   if(index+1 < files.length) playClip(index+1);
+   else if(generatedVoiceUrl) stopVoice();
+   else playingVoice = null;
+  };
+  clip.play().catch(onError);
+ }
+ playClip(0);
+}
+
+function setVoiceLoading(loading){
+ voiceLoading = loading;
+ const line = root.querySelector('.talk .line');
+ if(line && S){
+  line.textContent = loading ? '…' : S.line;
+  line.dataset.long = !loading && S.line.length>95 ? 'yes' : 'no';
+ }
+}
+
+async function speakGeneratedVoice(speaker, text, fallback){
+ const request = new AbortController();
+ pendingVoice = request;
+ setVoiceLoading(true);
+ const timeout = setTimeout(() => request.abort(), 8000);
+ const failed = () => {
+  setVoiceLoading(false);
+  fallback();
+ };
+ const voice = voiceCatalog[speaker];
+ const cacheKey = JSON.stringify([voice.id, voice.direction, text]);
+ try{
+  let audio = generatedVoices.get(cacheKey);
+  if(!audio){
+   const response = await fetch('/api/voice', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({speaker, text}),
+    signal:request.signal
+   });
+   const isAudio = response.headers.get('Content-Type')?.startsWith('audio/');
+   if([404,405,501].includes(response.status) || (response.ok && !isAudio)) voiceRouteMissing = true;
+   if(!response.ok || !isAudio) throw new Error('HTTP '+response.status);
+   audio = await response.blob();
+   if(pendingVoice !== request) return;
+   generatedVoices.set(cacheKey,audio);
+   if(generatedVoices.size>24) generatedVoices.delete(generatedVoices.keys().next().value);
+  }
+  if(pendingVoice !== request) return;
+  generatedVoiceUrl = URL.createObjectURL(audio);
+  playVoiceFiles([generatedVoiceUrl], failed, () => {
+   if(pendingVoice === request){
+    pendingVoice = null;
+    clearTimeout(timeout);
+    setVoiceLoading(false);
+   }
+  });
+  request.signal.addEventListener('abort', () => {
+   clearTimeout(timeout);
+   if(pendingVoice !== request) return;
+   stopVoice();
+   failed();
+  }, {once:true});
+ }catch(error){
+  clearTimeout(timeout);
+  if(pendingVoice !== request) return;
+  console.warn('실시간 더빙에 실패했습니다.', error.message);
+  stopVoice();
+  failed();
+ }
 }
 
 function speak(){
  stopVoice();
  if(!settings.voice || !S?.line) return;
+ if(typeof Audio === 'undefined') return speakWithBrowser();
  const narration = S.speaker == null && narratorClips.get(S.line);
  const narratorPrefix = voiceCatalog['내레이션']?.prefix || 'narrator';
  const clips = narration ? [narratorPrefix+'-'+narration] : studentClips();
- if(!clips.length || typeof Audio === 'undefined') return speakWithBrowser();
- function playClip(index){
-  const clip = new Audio('voices/'+clips[index]+'.mp3');
-  clip.playbackRate = voiceRate;
-  playingVoice = clip;
-  function fallback(){
-   if(playingVoice !== clip) return;
-   stopVoice();
-   speakWithBrowser();
-  }
-  clip.onerror = fallback;
-  clip.onended = () => {
-   if(playingVoice !== clip) return;
-   playingVoice = null;
-   if(index+1 < clips.length) playClip(index+1);
-  };
-  clip.play().catch(fallback);
+ const fallback = () => clips.length ?
+  playVoiceFiles(clips.map(clip => 'voices/'+clip+'.mp3'), speakWithBrowser) : speakWithBrowser();
+ const speaker = S.speaker == null ? '내레이션' : N[S.speaker];
+ const staticStudentClips = S.speaker == null ? [] : studentLineClips(false);
+ const hasFixedVoice = narration ? !narration.startsWith('records-') :
+  staticStudentClips.length && staticStudentClips[0] !== 'role-mafia';
+ if(!voiceRouteMissing && /^https?:$/.test(window.location?.protocol) &&
+    voiceCatalog[speaker]?.id && !hasFixedVoice){
+  return speakGeneratedVoice(speaker, normalizeDialogueLine(S.line).replace(/^\(나\) /,''), fallback);
  }
- playClip(0);
+ fallback();
 }
 function speakWithBrowser(){if(!settings.voice||!S?.line||!window.speechSynthesis)return;try{speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(S.line);u.lang='ko-KR';u.rate=voiceRate;u.pitch=S.speaker==null?1:G[S.speaker]==='여'?1.13:.91;let v=speechSynthesis.getVoices().find(x=>x.lang.startsWith('ko'));if(v)u.voice=v;speechSynthesis.speak(u)}catch(e){}}
 function log(t,secret=false){S.log.push({day:S.day,t,secret});if(S.log.length>550)S.log.shift()}
-function scene(i,t,opts=[],mood='normal',em=''){S.speaker=i;S.line=t;S.opts=opts;S.mood=mood;S.em=em;overlay='';focus=null;log((i==null?'방송':name(i))+': '+t);if(!autoDebate){render();speak()}}
+function scene(i,t,opts=[],mood='normal',em=''){
+ S.speaker=i;S.line=normalizeDialogueLine(t);S.opts=opts;S.mood=mood;S.em=em;overlay='';focus=null;
+ log((i==null?'방송':name(i))+': '+S.line);
+ if(!autoDebate){render();speak()}
+}
 function phase(p,i,t,opts=[],mood='normal',em=''){S.phase=p;scene(i,t,opts,mood,em)}
 const opt=(t,a,x)=>({t,a,x});
 function rel(i,j,ds,dt,da=0){if(i===j||!live(i)||!live(j))return;let r=S.p[i].rel[j],old=[r.s,r.t,r.a];r.s=cap(r.s+ds);r.t=cap(r.t+dt);r.a=cap(r.a+da);if(j===S.me&&(r.s!==old[0]||r.t!==old[1]))delta.push(name(i)+' '+(r.s!==old[0]?'의심 '+(r.s>old[0]?'+':'')+(r.s-old[0]):'')+(r.t!==old[1]?' 신뢰 '+(r.t>old[1]?'+':'')+(r.t-old[1]):''))}
@@ -263,15 +509,53 @@ function interject(x){
   const area=S.actual[i];let c={id:S.day+'-witness-'+i+'-'+b,day:S.day,r:area,k:9,j:b,area,kind:'witness',title:name(i)+'의 목격 증언',desc:name(i)+'은(는) '+(S.day===1?'첫 종 직전':'어젯밤')+' '+A[area]+'에서 '+name(b)+'을(를) 봤다고 증언했다.',found:[i],public:false};
   let old=cby(c.id);if(old)c=old;else S.clues.push(c);publish(c,i);
   let mismatch=contradiction(c,claim);line='나도 그때 '+A[area]+'에 있었고 '+name(b)+'을(를) 직접 봤어. '+(mismatch?'주장한 장소와 달라. 이유는 아직 모르겠어.':'말한 장소는 맞아. 그 점은 확실해.');
- }else{line='나는 그 장면을 보지 못했어. '+(ev?'우리가 가진 자료는 「'+ev.title+'」와 진술뿐이야.':'아직 공개된 기록이 없어.')+' 추가 증거가 나오기 전까지 판단을 보류하자.';}
+ }else{line='나는 그 장면을 보지 못했어. '+(ev?'우리가 가진 자료는 '+withParticle('「'+ev.title+'」','과','와')+' 진술뿐이야.':'아직 공개된 기록이 없어.')+' 추가 증거가 나오기 전까지 판단을 보류하자.';}
  if(live(S.me)&&!autoDebate){rel(i,S.me,x==='compare'?-3:0,x==='compare'?5:2);}
  count(i);scene(i,PRE[i]+' '+line,[opt(S.turn>=9?(S.which==='am'?'조사로 이동':'투표로 이동'):'다음 대사 ▾','nextTopic')],'normal','증언 확인');
 }
 function investigate(){S.phase='invest';npcSearch();scene(null,A[S.area]+'에 도착했다. 빛나는 단서를 눌러 조사하거나 다른 학생의 증언을 들을 수 있다.',[])}
-function move(d){S.area=(S.area+d+5)%5;moving=true;sound('walk');S.speaker=null;S.opts=[];S.line=A[S.area]+'에 도착했다. 주변을 살펴보자.';S.em='';render();setTimeout(()=>{moving=false;const f=root.querySelector('.fade');if(f)f.remove()},650)}
+function move(d){S.area=(S.area+d+5)%5;moving=true;sound('walk');S.speaker=null;S.opts=[];S.line=A[S.area]+'에 도착했다. 주변을 살펴보자.';S.em='';render();speak();setTimeout(()=>{moving=false;const f=root.querySelector('.fade');if(f)f.remove()},650)}
 function collect(id){if(!live(S.me)||S.energy<=0)return;let c=cby(id);if(!c||c.found.includes(S.me))return;S.energy--;c.found.push(S.me);own().evidence.push(c.id);clueEffect(S.me,c);log('내가 발견한 증거: '+c.title+' — '+c.desc);npcSearch();scene(null,'증거 획득 · '+c.title+'\n'+c.desc,[],'normal','');sound('bell')}
 function interview(i){if(!live(S.me)||S.energy<=0||!live(i)||i===S.me)return;S.energy--;npcSearch();let found=visibleClues(i).filter(c=>c.day===S.day&&!c.found.includes(S.me));let ev=choose(found);S.interview=i;let claim=current().find(c=>c.j===i&&c.kind==='claim');if(!claim){claim={id:S.day+'-interview-'+i,day:S.day,j:i,kind:'claim',r:S.area,area:S.claims[i],title:name(i)+'의 구두 진술',desc:name(i)+'의 진술: '+(S.day===1?'첫 종 직전':'어젯밤')+' '+A[S.claims[i]]+'에 있었다.',found:[],public:false};S.clues.push(claim)}if(!claim.found.includes(S.me))claim.found.push(S.me);clueEffect(S.me,claim);scene(i,studentInterviewLine(i,S.claims[i],Boolean(ev)),[opt('발견한 증거를 보여 줘.','question','share'),opt('내 증거 보여주기','openPresent'),opt('협력하자. 정보를 나누자.','question','ally'),opt('대화 마치기','question','end')],'normal','')}
-function question(x){if(x==='challenge'){openPresent();return}let i=S.interview;if(!live(i))return;let m=S.me,cl=visibleClues(i).filter(c=>c.day===S.day&&!c.found.includes(m)&&!(S.p[i].role==='mafia'&&S.p[c.j].role==='mafia'));let e=choose(cl),t;if(x==='share'){if(e&&(S.p[i].rel[m].t>=40||Math.random()<.55)){e.found.push(m);clueEffect(m,e);rel(i,m,-2,5,3);t='좋아. '+e.title+'를 찾았어. '+e.desc;log(name(i)+'에게서 증거를 받음: '+e.title)}else{t='지금 당장 보여 줄 만한 건 없어. 확인하고 나서 이야기할게.';rel(i,m,2,-1)}}else if(x==='ally'){if(S.p[i].rel[m].t>=43){if(!own().allies.includes(i)){own().allies.push(i);S.p[i].allies.push(m)}rel(i,m,-6,10,8);t='좋아. 서로 알아낸 걸 공유하자.';if(e){e.found.push(m);t+=' '+e.desc;clueEffect(m,e)}log(name(i)+'과(와) 협력 관계 형성')}else{t='아직 서로를 믿기엔 이르다고 생각해.';rel(i,m,2,-1)}}else{t='알겠어. 나중에 다시 이야기하자.'}scene(i,PRE[i]+' '+t,[opt('조사 계속하기','returnInvest'),...(x==='end'?[]:[opt('내 증거 보여주기','openPresent'),opt('다른 증거 요청','question','share')])],'normal','')}
+function question(x){
+ if(x==='challenge'){openPresent();return}
+ const i=S.interview;
+ if(!live(i))return;
+ const repeatShare=x==='shareAgain'||(x==='share'&&S.opts?.[0]?.a==='returnInvest');
+ const m=S.me;
+ const available=visibleClues(i).filter(c=>c.day===S.day&&!c.found.includes(m)&&!(S.p[i].role==='mafia'&&S.p[c.j].role==='mafia'));
+ const e=choose(available);
+ let text;
+ if(x==='share'||repeatShare){
+  if(e&&(S.p[i].rel[m].t>=40||Math.random()<.55)){
+   e.found.push(m);
+   clueEffect(m,e);
+   rel(i,m,-2,5,3);
+   text=(repeatShare?'':'좋아. ')+withParticle(e.title,'을','를')+' 찾았어. '+e.desc;
+   log(name(i)+'에게서 증거를 받음: '+e.title);
+  }else{
+   text='지금 당장 보여 줄 만한 건 없어. 확인하고 나서 이야기할게.';
+   rel(i,m,2,-1);
+  }
+ }else if(x==='ally'){
+  if(S.p[i].rel[m].t>=43){
+   if(!own().allies.includes(i)){own().allies.push(i);S.p[i].allies.push(m)}
+   rel(i,m,-6,10,8);
+   text='좋아. 서로 알아낸 걸 공유하자.';
+   if(e){e.found.push(m);text+=' '+e.desc;clueEffect(m,e)}
+   log(name(i)+'과(와) 협력 관계 형성');
+  }else{
+   text='아직 서로를 믿기엔 이르다고 생각해.';
+   rel(i,m,2,-1);
+  }
+ }else{
+  text='알겠어. 나중에 다시 이야기하자.';
+ }
+ scene(i,(repeatShare?'':PRE[i]+' ')+text,[
+  opt('조사 계속하기','returnInvest'),
+  ...(x==='end'?[]:[opt('내 증거 보여주기','openPresent'),opt('다른 증거 요청','question','shareAgain')])
+ ],'normal','');
+}
 function finishInvest(){for(let i of alive()){if(i===S.me)continue;let potential=visibleClues(i).filter(c=>c.day===S.day&&!c.public);if(S.p[i].role==='mafia')potential=potential.filter(c=>S.p[c.j].role!=='mafia'||S.p[i].rel[c.j].s>74);let c=potential.find(c=>potential.some(d=>contradiction(c,d)))||choose(potential);if(c&&Math.random()<.68)publish(c,i)}for(let i of npc()){if(S.p[i].allies.includes(S.me)&&S.p[i].rel[S.me].s>65){S.p[i].allies=S.p[i].allies.filter(j=>j!==S.me);own().allies=own().allies.filter(j=>j!==i);rel(i,S.me,8,-11);log(name(i)+'이(가) 나와의 협력을 중단했다.')}}beginTalk('pm')}
 function cast(t){if(!live(S.me))t=null;let votes=alive().map(i=>({from:i,to:i===S.me?t:best(i,alive().filter(j=>j!==i))}));let counts={};for(let v of votes){if(v.to!=null)counts[v.to]=(counts[v.to]||0)+1;log(name(v.from)+' → '+(v.to==null?'기권':name(v.to)))}let rank=Object.entries(counts).map(([i,n])=>({i:+i,n})).sort((a,b)=>b.n-a.n);let j=rank.length&&rank[0].n>(rank[1]?.n||0)?rank[0].i:null;S.lastVotes=votes;S.tally={rank,j};S.nominee=j;S.phase='tally';overlay='tally';render();sound('bell')}
 function defense(){let j=S.nominee;if(j==null){nightStart();return}let ev=S.clues.filter(c=>c.public&&c.j===j&&c.day===S.day),bad=ev.some(c=>ev.some(d=>contradiction(c,d)));if(j===S.me){phase('defense',j,'모두가 내 마지막 변론을 기다린다.',[opt('나는 '+A[S.claims[j]]+'에 있었어. 증거를 다시 봐 줘.','defendSelf','alibi'),opt('내 직업은 '+R[own().role==='mafia'?'citizen':own().role]+'이야.','defendSelf','claim'),opt('확실한 증거 없이 탈락시키지 말아 줘.','defendSelf','plead')],'tense','긴장')}else{let text=bad?'내 진술과 기록이 다르다는 점은 인정해. 하지만 그것만으로 마피아라 단정할 수 없어.': '나는 '+A[S.claims[j]]+'에 있었어. 아직 나를 마피아라고 확정할 증거가 없어.';if(S.p[j].role==='mafia'&&Math.random()<.35){text+=' 나는 시민이라고 약속할게.';log(name(j)+'이(가) 시민이라고 주장함')}phase('defense',j,PRE[j]+' '+text,[opt('찬반 투표 시작','verdict')],'tense','최후 변론')}}
@@ -280,7 +564,7 @@ function verdict(){S.phase='verdict';overlay='verdict';render()}
 function resolveVerdict(yes){let j=S.nominee,vs=alive().filter(i=>i!==j).map(i=>({i,yes:i===S.me?!!yes:score(i,j)>11||(S.lastVotes.some(v=>v.from===i&&v.to===j)&&Math.random()<.7)}));let y=vs.filter(v=>v.yes).length,n=vs.length-y,pass=y>vs.length/2;if(pass){S.p[j].alive=false;log('투표 결과: '+name(j)+' 탈락 — '+R[S.p[j].role])}else log('찬반 결과: '+name(j)+' 생존');S.verdict={j,vs,y,n,pass};S.phase='verdictResult';overlay='verdictResult';render();sound('bell')}
 function checkWin(){let m=mafs().length,c=alive().length-m;if(m===0||m>=c){S.winner=m===0?'citizen':'mafia';S.phase='end';overlay='end';render();sound('bell');return true}return false}
 function nightStart(){if(checkWin())return;S.night={done:false,out:null,actions:[]};sound('bell');phase('nightIntro',null,'밤이 찾아왔다. 모두 눈을 감아 주세요.',[opt('눈을 감는다','nightEyes')])}
-function sleep(){S.phase='nightAction';S.speaker=null;S.line='눈을 감은 채 자신의 차례를 기다린다. 다른 학생의 행동은 알 수 없다.';S.opts=[];S.em='';overlay='';render();sound('tap')}
+function sleep(){S.phase='nightAction';S.speaker=null;S.line='눈을 감은 채 자신의 차례를 기다린다. 다른 학생의 행동은 알 수 없다.';S.opts=[];S.em='';overlay='';render();speak()}
 function nightResolve(t){if(S.night.done)return;let a=alive(),m=S.me,ma=mafs(),victim=null,guards=[],actions=[];let leader=choose(ma);if(leader!=null){victim=live(m)&&own().role==='mafia'?t:best(leader,a.filter(i=>S.p[i].role!=='mafia'));actions.push({role:'mafia',actor:leader,target:victim,t:'공격 대상으로 '+name(victim)+' 지목'});S.lastAttack=leader}
 let privateLine='밤이 조용히 지나간다. 아직 다른 사람의 행동은 알 수 없다.';
 for(let i of a.filter(i=>S.p[i].role==='doctor')){let j=i===m?t:choose(a.filter(k=>S.p[i].rel[k].t>=56))??choose(a);if(j!=null)guards.push(j);actions.push({role:'doctor',actor:i,target:j,t:name(j)+' 보호 선택'});if(i===m)privateLine=name(j)+'을(를) 보호하기로 했다. 다른 직업의 행동은 아직 알 수 없다.'}
@@ -300,7 +584,7 @@ function phaseName(){return ({role:'직업 확인',morning:'아침',intro:'자�
 const night=()=>S.phase.startsWith('night');
 function meters(i){if(i==null||i===S.me||night()||!live(S.me))return '';let r=S.p[i].rel[S.me];return '<div class="meters"><small>'+N[i]+' → 나</small>'+[['신뢰',r.t,'#a8eac4'],['의심',r.s,'#f5a3be'],['친밀',r.a,'#b8b5ff']].map(([t,v,c])=>'<div class="meter"><span>'+t+'</span><div class="track"><i style="width:'+v+'%;background:'+c+'"></i></div><span>'+v+'</span></div>').join('')+'</div>'}
 function stage(){let p=S.phase,i=S.speaker,inv=p==='invest',bg=night()?ART.night:inv?ART.areas[A[S.area]]:ART.day,opts=S.opts||[],showNight=p==='nightAction'||p==='nightResult';let spots='';if(inv&&i==null){let cs=current().filter(c=>c.r===S.area&&c.k<3).slice(0,3);let coords=[[18,28],[57,13],[67,58]];spots='<div class="hotspots">'+cs.map((c,j)=>'<button class="hotspot" style="left:'+coords[j][0]+'%;top:'+coords[j][1]+'%" data-a="collect" data-x="'+c.id+'" '+(c.found.includes(S.me)||S.energy<=0||!live(S.me)?'disabled':'')+'>'+(c.found.includes(S.me)?'✓ 확인 완료':'✧ '+esc(c.title))+'</button>').join('')+'</div>'}
-let rating=delta.slice(-3).join(' · ');return '<div class="scene '+(night()?'night':'')+(inv?' investigating':'')+'"><div class="back" style="background-image:url('+bg+')"></div><div class="shade"></div><div class="header"><div class="stamp"><b>'+(night()?'☾ ':'☀ ')+S.day+'일차 · '+phaseName()+'</b><small>생존 '+alive().length+' / 24 · '+(live(S.me)?N[S.me]:'관전 모드')+(inv?' · 조사 '+S.energy+'회':'')+'</small></div><div class="right">'+((p==='am'||p==='pm')&&live(S.me)?B('증거 공개','openPresent','','small primary'):'')+((p==='am'||p==='pm')?B('토론 스킵','skipDebate','','small skip-debate'):'')+B('⚙ 메뉴','menu','','small')+'</div></div>'+(i!=null&&!showNight?img(i,'actor',S.mood):'')+(S.em&&i!=null&&!showNight?'<span class="emotion">'+esc(S.em)+'</span>':'')+meters(i)+spots+(inv&&i==null?'<div class="arrows">'+B('‹ '+A[(S.area+4)%5],'move',-1)+B(A[(S.area+1)%5]+' ›','move',1)+'</div>':'')+(showNight?'<div class="lid"></div>':'')+(moving?'<div class="fade"></div>':'')+(waking?'<div class="wake"></div>':'')+'<div class="choices">'+opts.filter(o=>opts.length>1).map(o=>B(o.t,o.a,o.x??'')).join('')+(inv&&i==null?B('학생에게 말 걸기','interviewPick','','',S.energy<=0||!live(S.me))+B('증거 노트','notebook')+B('오후 토론으로','finishInvest','','primary'):'')+'</div><div class="talk" aria-live="polite"><div class="speaker">'+esc(i==null?(inv?A[S.area]:'교내 방송'):N[i])+'</div><div class="line" data-long="'+(S.line.length>95?'yes':'no')+'">'+esc(S.line)+'</div><div class="talkfoot"><span class="delta">'+esc(rating)+'</span>'+(opts.length===1?B(opts[0].t,opts[0].a,opts[0].x??'','small primary'):'')+(p==='nightAction'?B(live(S.me)&&own().role!=='citizen'?'내 차례 · 행동 선택':'밤 행동 완료 기다리기','openNight','','primary'):'')+'</div></div></div>'}
+let rating=delta.slice(-3).join(' · ');return '<div class="scene '+(night()?'night':'')+(inv?' investigating':'')+'"><div class="back" style="background-image:url('+bg+')"></div><div class="shade"></div><div class="header"><div class="stamp"><b>'+(night()?'☾ ':'☀ ')+S.day+'일차 · '+phaseName()+'</b><small>생존 '+alive().length+' / 24 · '+(live(S.me)?N[S.me]:'관전 모드')+(inv?' · 조사 '+S.energy+'회':'')+'</small></div><div class="right">'+((p==='am'||p==='pm')&&live(S.me)?B('증거 공개','openPresent','','small primary'):'')+((p==='am'||p==='pm')?B('토론 스킵','skipDebate','','small skip-debate'):'')+B('⚙ 메뉴','menu','','small')+'</div></div>'+(i!=null&&!showNight?img(i,'actor',S.mood):'')+(S.em&&i!=null&&!showNight?'<span class="emotion">'+esc(S.em)+'</span>':'')+meters(i)+spots+(inv&&i==null?'<div class="arrows">'+B('‹ '+A[(S.area+4)%5],'move',-1)+B(A[(S.area+1)%5]+' ›','move',1)+'</div>':'')+(showNight?'<div class="lid"></div>':'')+(moving?'<div class="fade"></div>':'')+(waking?'<div class="wake"></div>':'')+'<div class="choices">'+opts.filter(o=>opts.length>1).map(o=>B(o.t,o.a,o.x??'')).join('')+(inv&&i==null?B('학생에게 말 걸기','interviewPick','','',S.energy<=0||!live(S.me))+B('증거 노트','notebook')+B('오후 토론으로','finishInvest','','primary'):'')+'</div><div class="talk" aria-live="polite"><div class="speaker">'+esc(i==null?(inv?A[S.area]:'교내 방송'):N[i])+'</div><div class="line" data-long="'+(!voiceLoading&&S.line.length>95?'yes':'no')+'">'+esc(voiceLoading?'…':S.line)+'</div><div class="talkfoot"><span class="delta">'+esc(rating)+'</span>'+(opts.length===1?B(opts[0].t,opts[0].a,opts[0].x??'','small primary'):'')+(p==='nightAction'?B(live(S.me)&&own().role!=='citizen'?'내 차례 · 행동 선택':'밤 행동 완료 기다리기','openNight','','primary'):'')+'</div></div></div>'}
 function presentContext(){if(!live(S.me))return '';if(S.phase==='am'||S.phase==='pm')return 'debate';if(S.phase==='invest'&&S.speaker!=null&&S.speaker===S.interview&&live(S.interview))return 'private';return ''}
 function openPresent(){if(!presentContext())return;notePerson=presentContext()==='private'?S.interview:null;overlay='presentPick';render()}
 function presentEvidence(id){
@@ -316,9 +600,9 @@ function presentEvidence(id){
  // A subject can provide their own statement about a current-day location when questioned.
  if(i===c.j&&c.kind!=='claim'&&c.day===S.day&&!known.some(d=>d.kind==='claim')){let d=claimFor(i);if(mode==='debate')publish(d,i);else if(!d.found.includes(m))d.found.push(m);if(!d.found.includes(i))d.found.push(i);known.push(d)}
  let bad=known.find(d=>contradiction(c,d)),good=known.find(d=>corroboration(c,d)),line;
- if(bad)line='「'+c.title+'」의 내용과 「'+bad.title+'」의 내용이 달라. '+name(c.j)+'의 위치가 '+A[c.area]+'와(과) '+A[bad.area]+'로 엇갈려. '+(i===c.j?'내 설명과 기록이 다른 건 인정해. 어느 쪽이 맞는지 더 확인해 줘.':'어느 쪽이 정확한지 확인해야 해.');
- else if(good)line='「'+c.title+'」와 「'+good.title+'」는 '+A[c.area]+'라는 점에서 일치해. 이 두 단서만으로 직업을 확정할 수는 없어.';
- else line='「'+c.title+'」을 확인했어. '+c.desc+' '+(i===c.j?'같은 날의 다른 기록과 비교해 보자.':'이 단서만으로는 '+name(c.j)+'의 주장을 확인하거나 반박하기 어려워. 다른 기록도 필요해.');
+ if(bad)line='「'+c.title+'」의 내용과 「'+bad.title+'」의 내용이 달라. '+name(c.j)+'의 위치가 '+withParticle(A[c.area],'과','와')+' '+withParticle(A[bad.area],'으로','로')+' 엇갈려. '+(i===c.j?'내 설명과 기록이 다른 건 인정해. 어느 쪽이 맞는지 더 확인해 줘.':'어느 쪽이 정확한지 확인해야 해.');
+ else if(good)line=withParticle('「'+c.title+'」','과','와')+' '+withParticle('「'+good.title+'」','은','는')+' '+A[c.area]+'라는 점에서 일치해. 이 두 단서만으로 직업을 확정할 수는 없어.';
+ else line=withParticle('「'+c.title+'」','을','를')+' 확인했어. '+c.desc+' '+(i===c.j?'같은 날의 다른 기록과 비교해 보자.':'이 단서만으로는 '+name(c.j)+'의 주장을 확인하거나 반박하기 어려워. 다른 기록도 필요해.');
  if(mode==='private'&&freshShare)rel(i,m,bad?2:-2,bad?0:4,1);
  scene(i,line,[opt(mode==='debate'?'토론 계속하기':'대화 계속하기','returnPresentation'),opt('다른 증거 '+(mode==='debate'?'공개':'보여주기'),'openPresent')],bad?'tense':'normal',mode==='debate'?'공개 증거':'개인 증거');
 }
@@ -346,7 +630,7 @@ function render(){if(screen==='home'){renderHome();return}if(screen==='picker'){
 root.addEventListener('input',e=>{if(e.target.id==='lb52note'&&S){S.notes=e.target.value;store()}});
 root.addEventListener('click',e=>{
 let b=e.target.closest('button[data-a]');if(!b||!root.contains(b)||b.disabled)return;
-let a=b.dataset.a,x=b.dataset.x,n=Number(x);sound();
+let a=b.dataset.a,x=b.dataset.x,n=Number(x);
 try{
 switch(a){
 case 'home':stopVoice();if(S){store();resume=S}S=null;screen='home';overlay='';render();break;
@@ -354,7 +638,7 @@ case 'picker':S=null;screen='picker';overlay='';render();break;
 case 'select':selected=n;render();break;
 
 case 'start':start();break;
-case 'resume':if(resume){S=resume;screen='game';delta=[];overlay=({tally:'tally',verdict:'verdict',verdictResult:'verdictResult',end:'end'})[S.phase]||'';render()}break;
+case 'resume':if(resume){S=resume;S.line=normalizeDialogueLine(S.line);if(S.presentReturn)S.presentReturn.line=normalizeDialogueLine(S.presentReturn.line);screen='game';delta=[];overlay=({tally:'tally',verdict:'verdict',verdictResult:'verdictResult',end:'end'})[S.phase]||'';render();if(!overlay)speak()}break;
 case 'toggle':settings[x]=!settings[x];if(x==='voice'){if(settings.voice)speak();else stopVoice()}store();render();break;
 case 'menu':case 'roleInfo':case 'notes':case 'roster':case 'history':overlay=a;render();break;
 case 'saveNote':case 'close':overlay='';focus=null;render();break;

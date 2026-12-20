@@ -10,6 +10,21 @@
 
 브라우저에서 http://127.0.0.1:8000/ 을 엽니다. 종료는 Ctrl+C입니다. 단순 확인은 web/index.html을 브라우저로 열어도 됩니다. 저장을 위해 같은 브라우저와 주소, 포트를 유지하세요. 기존 사이트 저장은 자동으로 옮겨지지 않습니다.
 
+음성 ID가 있는 학생과 내레이션의 상황별 대사는 서버가 Fish Audio로 문장 전체를 합성합니다. 기다리는 동안 대사창에는 `…`가 표시되고 재생이 시작되면 본문이 나옵니다. 미리 준비한 고정 대사 MP3와 합성 오류 때 재생할 MP3는 `./gen-voice --sync`로 갱신합니다.
+
+로컬에서 API 더빙을 켜려면 `api.key`에 Fish Audio 키를 설정한 뒤 다음 명령을 실행하고 http://127.0.0.1:8010/ 에서 더빙을 켭니다.
+
+```bash
+set -a
+source ./api.key
+set +a
+node voice-trial.js
+```
+
+로컬 서버는 Fish Audio에서 첫 음성 바이트를 받은 시간, MP3 전체를 받은 시간, 입력 바이트 수를 출력합니다. API 요청이나 재생이 실패하면 기존 더빙을 재생합니다. 8010번 포트의 저장은 8000번 포트의 저장과 별개입니다.
+
+Cloudflare Pages는 프로젝트 루트의 `functions/`와 정적 출력 폴더 `web/`를 함께 배포합니다. Pages 설정의 **Variables and Secrets**에서 `FISH_AUDIO_API_KEY`를 **Secret**으로 추가합니다. Git 연동으로 배포하거나 프로젝트 루트에서 `npx wrangler pages deploy web`를 실행합니다. 공개 사이트라면 비용을 제어할 수 있도록 Cloudflare에서 `/api/voice`의 요청 제한을 설정합니다. [Pages Functions 배포](https://developers.cloudflare.com/pages/functions/get-started/#deploy-your-function) · [Pages 비밀 변수](https://developers.cloudflare.com/pages/functions/bindings/#secrets)
+
 ## 구조
 - web/index.html — HTML 진입점
 - web/style.css — 가로 16:9 화면과 대화창, 선택지
@@ -19,4 +34,4 @@
 - tests — Node.js 내장 모듈을 쓰는 모의 DOM 진행 테스트. 실제 화면·소리·터치 검증은 별도입니다.
 
 ## 확인과 배포
-Node.js 18 이상에서 프로젝트 루트에서 `node tests/play.mjs`와 `node tests/skip.mjs`를 실행합니다. 별도 패키지 설치나 빌드는 없습니다. 웹에 올릴 때는 web 폴더 안의 파일 전체를 정적 호스팅 루트에 올립니다. 기존 사이트에는 자동 반영되지 않습니다.
+Node.js 18 이상에서 프로젝트 루트에서 `node tests/play.mjs`와 `node tests/skip.mjs`를 실행합니다. 정적 호스팅은 `web/`을 출력 폴더로 사용합니다. API 더빙을 배포하는 방법은 위의 Cloudflare Pages 절차를 따릅니다.
