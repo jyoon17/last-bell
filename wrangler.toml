@@ -1,0 +1,8 @@
+name = "last-bell"
+main = "worker.mjs"
+compatibility_date = "2026-12-20"
+
+[assets]
+directory = "./web"
+binding = "ASSETS"
+run_worker_first = ["/api/voice"]

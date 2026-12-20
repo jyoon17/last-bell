@@ -23,7 +23,13 @@ node voice-trial.js
 
 로컬 서버는 Fish Audio에서 첫 음성 바이트를 받은 시간, MP3 전체를 받은 시간, 입력 바이트 수를 출력합니다. API 요청이나 재생이 실패하면 기존 더빙을 재생합니다. 8010번 포트의 저장은 8000번 포트의 저장과 별개입니다.
 
-Cloudflare Pages는 프로젝트 루트의 `functions/`와 정적 출력 폴더 `web/`를 함께 배포합니다. Pages 설정의 **Variables and Secrets**에서 `FISH_AUDIO_API_KEY`를 **Secret**으로 추가합니다. Git 연동으로 배포하거나 프로젝트 루트에서 `npx wrangler pages deploy web`를 실행합니다. 공개 사이트라면 비용을 제어할 수 있도록 Cloudflare에서 `/api/voice`의 요청 제한을 설정합니다. [Pages Functions 배포](https://developers.cloudflare.com/pages/functions/get-started/#deploy-your-function) · [Pages 비밀 변수](https://developers.cloudflare.com/pages/functions/bindings/#secrets)
+### Cloudflare 배포
+
+**Workers 프로젝트**는 루트의 `wrangler.toml`을 사용합니다. 설정의 `name`을 기존 Worker 이름에 맞춘 뒤 프로젝트 루트에서 `npx wrangler deploy`를 실행합니다. Git 연동 Workers Builds에서도 루트 디렉터리는 저장소 루트, 배포 명령은 `npx wrangler deploy`로 설정합니다. 첫 코드 배포가 끝나면 해당 Worker의 **Settings → Variables and Secrets**에서 `FISH_AUDIO_API_KEY`를 **Secret**으로 추가하고 **Deploy**를 누릅니다. [Workers 정적 파일 설정](https://developers.cloudflare.com/workers/static-assets/binding/) · [Workers 비밀 변수](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+**Pages 프로젝트**는 루트의 `functions/`와 정적 출력 폴더 `web/`를 함께 사용합니다. Git 연동을 사용하거나 프로젝트 루트에서 `npx wrangler pages deploy web`를 실행합니다. Pages 설정의 **Variables and Secrets**에서 `FISH_AUDIO_API_KEY`를 **Secret**으로 추가하고 다시 배포합니다. [Pages Functions 배포](https://developers.cloudflare.com/pages/functions/get-started/#deploy-your-function) · [Pages 비밀 변수](https://developers.cloudflare.com/pages/functions/bindings/#secrets)
+
+공개 사이트에서 API 더빙을 켤 때는 비용을 제어할 수 있도록 Cloudflare에서 `/api/voice`의 요청 제한을 설정합니다.
 
 ## 구조
 - web/index.html — HTML 진입점
@@ -34,4 +40,4 @@ Cloudflare Pages는 프로젝트 루트의 `functions/`와 정적 출력 폴더 
 - tests — Node.js 내장 모듈을 쓰는 모의 DOM 진행 테스트. 실제 화면·소리·터치 검증은 별도입니다.
 
 ## 확인과 배포
-Node.js 18 이상에서 프로젝트 루트에서 `node tests/play.mjs`와 `node tests/skip.mjs`를 실행합니다. 정적 호스팅은 `web/`을 출력 폴더로 사용합니다. API 더빙을 배포하는 방법은 위의 Cloudflare Pages 절차를 따릅니다.
+Node.js 18 이상에서 프로젝트 루트에서 `node tests/play.mjs`와 `node tests/skip.mjs`를 실행합니다. 정적 호스팅은 `web/`을 출력 폴더로 사용합니다. API 더빙을 배포할 때는 위의 Cloudflare 배포 절차를 따릅니다.
