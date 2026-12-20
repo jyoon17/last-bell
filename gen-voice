@@ -172,13 +172,12 @@ function getJobs(args, data, voices) {
   return jobs;
  }
  if (!names.includes(command)) throw new Error(usage);
- const options = args.slice(1);
- let sampleOnly = false;
+ const sampleOnly = args.slice(1).includes('--sample');
+ const options = args.slice(1).filter(arg => arg !== '--sample');
  let playbackRate = data.voiceRate;
  while (options[0]?.startsWith('--')) {
   const flag = options.shift();
-  if (flag === '--sample') sampleOnly = true;
-  else if (flag === '--rates') playbackRate = parsePlaybackRate(command, options.shift());
+  if (flag === '--rates') playbackRate = parsePlaybackRate(command, options.shift());
   else throw new Error(usage);
  }
  const id = options.shift();
