@@ -290,7 +290,8 @@ window.lastBellGeneratedVoices = {
    "only-statement-final": "과 진술뿐이야."
   },
   "generatedDirection": "",
-  "directionOverride": ""
+  "directionOverride": "",
+  "playbackRate": 1.3
  },
  "이주하": {
   "prefix": "generated/student-13-TBr7pB/voice",
@@ -583,25 +584,37 @@ window.lastBellGeneratedVoices = {
    "only-statement-final": "과 진술뿐이야."
   },
   "generatedDirection": "",
-  "directionOverride": ""
+  "directionOverride": "",
+  "playbackRate": 1.3
  },
  "내레이션": {
-  "prefix": "narrator",
+  "prefix": "generated/narrator-XHwR4x/voice",
   "id": "ff2945cbfd274c85b440bd39d8cb3729",
   "direction": "",
+  "directionOverride": "",
+  "generatedDirection": "",
+  "playbackRate": 1.3,
   "lines": {
    "first-morning": "방과 후. 교실에 24명의 학생이 모였다. 세 명의 마피아를 찾아야 한다.",
    "intro-finish": "자기소개가 끝났다. 이제 학교에서 확보한 기록과 각자의 진술을 확인하며 오전 토론을 시작한다.",
    "morning-end": "오전 토론이 끝났다. 서로의 진술을 확인할 시간이다. 다른 학생들도 각자 증거를 찾아 나선다.",
    "afternoon-end": "오후 토론이 끝났다. 지금까지 모은 증거와 증언으로 투표할 시간이다.",
    "night": "밤이 찾아왔다. 모두 눈을 감아 주세요.",
+   "daybreak": "아침이 밝았다.",
+   "no-elimination": "어젯밤에는 탈락자가 없었다.",
+   "skip-complete": "남은 토론이 자동 진행되었습니다.",
+   "skip-history": "증언은 사건 기록에서 확인할 수 있습니다.",
+   "skip-morning": "이제 자유 조사를 시작합니다.",
+   "skip-afternoon": "이제 투표할 차례입니다.",
+   "night-wait": "눈을 감은 채 자신의 차례를 기다린다.",
+   "night-other-actions": "다른 학생의 행동은 알 수 없다.",
+   "night-quiet": "밤이 조용히 지나간다.",
+   "night-unseen": "아직 다른 사람의 행동은 알 수 없다.",
    "records-0": "교내 기록 0개와 해당 학생의 사전 진술을 단서 수첩에 공개했습니다. 기록과 진술의 모순을 확인하세요.",
    "records-1": "교내 기록 1개와 해당 학생의 사전 진술을 단서 수첩에 공개했습니다. 기록과 진술의 모순을 확인하세요.",
    "records-2": "교내 기록 2개와 해당 학생의 사전 진술을 단서 수첩에 공개했습니다. 기록과 진술의 모순을 확인하세요.",
    "records-3": "교내 기록 3개와 해당 학생의 사전 진술을 단서 수첩에 공개했습니다. 기록과 진술의 모순을 확인하세요."
-  },
-  "generatedDirection": "",
-  "directionOverride": ""
+  }
  },
  "양지호": {
   "prefix": "generated/student-7-XhF37u/voice",
@@ -894,7 +907,8 @@ window.lastBellGeneratedVoices = {
    "only-statement-final": "과 진술뿐이야."
   },
   "generatedDirection": "",
-  "directionOverride": ""
+  "directionOverride": "",
+  "playbackRate": 1.3
  },
  "김나은": {
   "prefix": "generated/student-1-eJVroq/voice",
@@ -1187,7 +1201,8 @@ window.lastBellGeneratedVoices = {
    "only-statement-final": "과 진술뿐이야."
   },
   "generatedDirection": "",
-  "directionOverride": ""
+  "directionOverride": "",
+  "playbackRate": 1.3
  },
  "김다희": {
   "prefix": "generated/student-2-PnUmj6/voice",
@@ -1480,7 +1495,8 @@ window.lastBellGeneratedVoices = {
    "only-statement-final": "과 진술뿐이야."
   },
   "generatedDirection": "",
-  "directionOverride": ""
+  "directionOverride": "",
+  "playbackRate": 1.3
  },
  "신하은": {
   "prefix": "generated/student-6-s0ppWt/voice",
@@ -1773,7 +1789,8 @@ window.lastBellGeneratedVoices = {
    "only-statement-final": "과 진술뿐이야."
   },
   "generatedDirection": "",
-  "directionOverride": ""
+  "directionOverride": "",
+  "playbackRate": 1.3
  },
  "오서윤": {
   "prefix": "generated/student-9-P62Gvj/voice",
@@ -2066,6 +2083,7 @@ window.lastBellGeneratedVoices = {
    "only-statement-final": "과 진술뿐이야."
   },
   "generatedDirection": "",
-  "directionOverride": ""
+  "directionOverride": "",
+  "playbackRate": 1.3
  }
 };

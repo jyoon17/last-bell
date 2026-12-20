@@ -11,7 +11,7 @@ const apiKey = process.env.FISH_AUDIO_API_KEY || process.env.FISH_API_KEY;
 const port = Number(process.argv[2] ?? 8010);
 const web = path.join(__dirname, 'web');
 const types = {
- '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.webp': 'image/webp',
+ '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.webp': 'image/webp',
  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp3': 'audio/mpeg'
 };
 

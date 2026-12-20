@@ -73,6 +73,11 @@ const studentReplies = new Map([
  ['아직 서로를 믿기엔 이르다고 생각해.', 'distrust']
 ]);
 const voiceRate = 1.3;
+function speakerVoiceRate(){
+ const speaker = S.speaker == null ? '내레이션' : N[S.speaker];
+ const rate = voiceCatalog[speaker]?.playbackRate;
+ return Number.isFinite(rate) && rate>0 ? rate : voiceRate;
+}
 let playingVoice = null;
 let pendingVoice = null;
 let generatedVoiceUrl = null;
@@ -149,12 +154,25 @@ const dialogueVoiceTokens = [
  ...N.map((name, i) => ['name-'+i, name])
 ]
  .sort((a, b) => b[1].length-a[1].length);
+const narratorSentences = {
+ 'daybreak':'아침이 밝았다.',
+ 'no-elimination':'어젯밤에는 탈락자가 없었다.',
+ 'skip-complete':'남은 토론이 자동 진행되었습니다.',
+ 'skip-history':'증언은 사건 기록에서 확인할 수 있습니다.',
+ 'skip-morning':'이제 자유 조사를 시작합니다.',
+ 'skip-afternoon':'이제 투표할 차례입니다.',
+ 'night-wait':'눈을 감은 채 자신의 차례를 기다린다.',
+ 'night-other-actions':'다른 학생의 행동은 알 수 없다.',
+ 'night-quiet':'밤이 조용히 지나간다.',
+ 'night-unseen':'아직 다른 사람의 행동은 알 수 없다.'
+};
 const narratorClips = new Map([
  ['방과 후. 교실에 24명의 학생이 모였다. 세 명의 마피아를 찾아야 한다.', 'first-morning'],
  ['자기소개가 끝났다. 이제 학교에서 확보한 기록과 각자의 진술을 확인하며 오전 토론을 시작한다.', 'intro-finish'],
  ['오전 토론이 끝났다. 서로의 진술을 확인할 시간이다. 다른 학생들도 각자 증거를 찾아 나선다.', 'morning-end'],
  ['오후 토론이 끝났다. 지금까지 모은 증거와 증언으로 투표할 시간이다.', 'afternoon-end'],
  ['밤이 찾아왔다. 모두 눈을 감아 주세요.', 'night'],
+ ...Object.entries(narratorSentences).map(([clip, text]) => [text, clip]),
  ...[0, 1, 2, 3].map(count => [morningRecordsLine(count), 'records-'+count])
 ]);
 
@@ -184,6 +202,24 @@ function studentClips(){
  return studentLineClips().map(clip => voice+'-'+clip);
 }
 
+function fixedSentenceClips(text, catalog, recorded){
+ const sentences = text.split(/(?<=[.!?])\s+/);
+ const matched = Array(sentences.length+1);
+ matched[sentences.length] = [];
+ for(let start=sentences.length-1;start>=0;start--){
+  for(let end=sentences.length;end>start;end--){
+   if(!matched[end]) continue;
+   const phrase = sentences.slice(start,end).join(' ');
+   const clip = catalog.get(phrase);
+   if(clip && (!recorded || recorded[clip] === phrase)){
+    matched[start] = [clip,...matched[end]];
+    break;
+   }
+  }
+ }
+ return matched[0] || [];
+}
+
 function studentLineClips(includeDynamic=true){
  if(S.phase === 'role' && S.speaker === S.me){
   const role = own().role;
@@ -200,9 +236,11 @@ function studentLineClips(includeDynamic=true){
  const prefix = PRE[S.speaker]+' ';
  const prefixed = text.startsWith(prefix);
  const body = prefixed ? text.slice(prefix.length) : text;
- const reply = studentReplies.get(body);
  const inInterview = S.phase === 'invest' && S.interview === S.speaker;
- if(reply && (prefixed || inInterview)) return prefixed ? ['prefix', reply] : [reply];
+ if(prefixed || inInterview){
+  const fixed = fixedSentenceClips(body, studentReplies, voiceCatalog[N[S.speaker]]?.lines);
+  if(fixed.length) return prefixed ? ['prefix', ...fixed] : fixed;
+ }
  if(includeDynamic && (inInterview || (prefixed && (S.phase === 'am' || S.phase === 'pm')))){
   return fragmentedStudentClips(body, voiceCatalog[N[S.speaker]]?.lines, prefixed);
  }
@@ -262,12 +300,13 @@ function fragmentedStudentClips(text, available, prefixed=true){
 
 function playVoiceFiles(files, fallback, onPlaying){
  const clip = new Audio(files[0]);
+ const rate = speakerVoiceRate();
  playingVoice = clip;
  let currentIndex = 0;
  function playClip(index){
   currentIndex = index;
   if(index) clip.src = files[index];
-  clip.playbackRate = voiceRate;
+  try{clip.playbackRate = rate}catch{clip.playbackRate = voiceRate}
   function onError(error){
    if(playingVoice !== clip || currentIndex !== index) return;
    console.warn('더빙 파일을 재생하지 못했습니다.', files[index], error?.name || clip.error?.code);
@@ -356,14 +395,15 @@ function speak(){
  stopVoice();
  if(!settings.voice || !S?.line) return;
  if(typeof Audio === 'undefined') return speakWithBrowser();
- const narration = S.speaker == null && narratorClips.get(S.line);
- const narratorPrefix = voiceCatalog['내레이션']?.prefix || 'narrator';
- const clips = narration ? [narratorPrefix+'-'+narration] : studentClips();
+ const narrator = voiceCatalog['내레이션'];
+ const narration = S.speaker == null ? fixedSentenceClips(S.line, narratorClips, narrator?.lines) : [];
+ const narratorPrefix = narrator?.prefix || 'narrator';
+ const clips = S.speaker == null ? narration.map(clip => narratorPrefix+'-'+clip) : studentClips();
  const fallback = () => clips.length ?
   playVoiceFiles(clips.map(clip => 'voices/'+clip+'.mp3'), speakWithBrowser) : speakWithBrowser();
  const speaker = S.speaker == null ? '내레이션' : N[S.speaker];
  const staticStudentClips = S.speaker == null ? [] : studentLineClips(false);
- const hasFixedVoice = narration ? !narration.startsWith('records-') :
+ const hasFixedVoice = S.speaker == null ? narration.length && narration.every(clip => !clip.startsWith('records-')) :
   staticStudentClips.length && staticStudentClips[0] !== 'role-mafia';
  if(!voiceRouteMissing && /^https?:$/.test(window.location?.protocol) &&
     voiceCatalog[speaker]?.id && !hasFixedVoice){
@@ -371,7 +411,7 @@ function speak(){
  }
  fallback();
 }
-function speakWithBrowser(){if(!settings.voice||!S?.line||!window.speechSynthesis)return;try{speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(S.line);u.lang='ko-KR';u.rate=voiceRate;u.pitch=S.speaker==null?1:G[S.speaker]==='여'?1.13:.91;let v=speechSynthesis.getVoices().find(x=>x.lang.startsWith('ko'));if(v)u.voice=v;speechSynthesis.speak(u)}catch(e){}}
+function speakWithBrowser(){if(!settings.voice||!S?.line||!window.speechSynthesis)return;try{speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(S.line);u.lang='ko-KR';u.rate=speakerVoiceRate();u.pitch=S.speaker==null?1:G[S.speaker]==='여'?1.13:.91;let v=speechSynthesis.getVoices().find(x=>x.lang.startsWith('ko'));if(v)u.voice=v;speechSynthesis.speak(u)}catch(e){}}
 function log(t,secret=false){S.log.push({day:S.day,t,secret});if(S.log.length>550)S.log.shift()}
 function scene(i,t,opts=[],mood='normal',em=''){
  S.speaker=i;S.line=normalizeDialogueLine(t);S.opts=opts;S.mood=mood;S.em=em;overlay='';focus=null;
@@ -393,7 +433,7 @@ function corroboration(c,d){return c&&d&&c.id!==d.id&&c.day===d.day&&c.j===d.j&&
 function clueEffect(i,c){let others=visibleClues(i).filter(d=>d.id!==c.id);for(let d of others){if(contradiction(c,d)){rel(i,c.j,12,-7);return}if(corroboration(c,d)){rel(i,c.j,-5,6);return}}}
 function publish(c,actor){if(c.public)return;c.public=true;log(name(actor)+'이(가) 공개한 증거: '+c.title+' — '+c.desc);for(let i of alive())clueEffect(i,c)}
 function npcSearch(){for(let i of shuffle(npc()).slice(0,4)){let k=choose(npc().filter(j=>j!==i&&S.p[i].rel[j].t>=60));if(k!=null&&Math.random()<.35&&!S.p[i].allies.includes(k)){S.p[i].allies.push(k);S.p[k].allies.push(i);rel(i,k,-3,6,6);rel(k,i,-2,5,6);log(name(i)+'과(와) '+name(k)+'이(가) 증거를 함께 확인하기로 했다.')}for(let j of S.p[i].allies.slice()){if(j!==S.me&&live(j)&&S.p[i].rel[j].s>66){S.p[i].allies=S.p[i].allies.filter(k=>k!==j);S.p[j].allies=S.p[j].allies.filter(k=>k!==i);rel(j,i,9,-12,-7);log(name(i)+'이(가) '+name(j)+'의 증언을 의심해 협력을 중단했다.')}}let pool=current().filter(c=>!c.found.includes(i));let c=choose(pool);if(!c)continue;c.found.push(i);S.p[i].evidence.push(c.id);clueEffect(i,c);for(let j of S.p[i].allies){if(j!==S.me&&live(j)&&!c.found.includes(j)&&!(S.p[i].role==='mafia'&&S.p[c.j].role==='mafia')&&Math.random()<.55){c.found.push(j);clueEffect(j,c);rel(j,i,-2,5,3)}}let ally=S.p[i].allies.includes(S.me), hide=S.p[i].role==='mafia'&&S.p[c.j].role==='mafia';if((ally||Math.random()<.22)&&!hide){if(!c.found.includes(S.me)){c.found.push(S.me);log(name(i)+'이(가) 내게 '+c.title+'을(를) 전달했다.');rel(S.me,i,-2,4,3);if(ally)delta.push(name(i)+' 증거 공유 +1')}}}}
-function morning(){if(checkWin())return;phase('morning',null,S.day===1?'방과 후. 교실에 24명의 학생이 모였다. 세 명의 마피아를 찾아야 한다.':'아침이 밝았다. '+(S.lastOut==null?'어젯밤에는 탈락자가 없었다.':name(S.lastOut)+'이(가) 탈락했다. 그의 직업은 '+R[S.p[S.lastOut].role]+'이었다.'),[S.day===1&&!S.introDone?opt('24명의 자기소개 시작','introStart'):opt('오전 토론 시작','beginTalk','am')])}
+function morning(){if(checkWin())return;phase('morning',null,S.day===1?'방과 후. 교실에 24명의 학생이 모였다. 세 명의 마피아를 찾아야 한다.':narratorSentences.daybreak+' '+(S.lastOut==null?narratorSentences['no-elimination']:name(S.lastOut)+'이(가) 탈락했다. 그의 직업은 '+R[S.p[S.lastOut].role]+'이었다.'),[S.day===1&&!S.introDone?opt('24명의 자기소개 시작','introStart'):opt('오전 토론 시작','beginTalk','am')])}
 const INTRO=['작은 변화도 잘 기억하는 편이야. 관찰하는 걸 좋아해.','기록을 정리하고 논리적으로 생각하는 걸 좋아해.','궁금한 건 바로 물어보는 성격이야.','급할수록 천천히 생각하려고 해.','친구들이 웃으면 나도 기분이 좋아.','약속한 건 꼭 지키려고 해.','확실하지 않은 건 쉽게 단정하지 않아.','새로운 친구들과 친해지는 걸 좋아해.','말이 많진 않아. 필요한 이야기는 할게.','다른 사람의 이야기를 잘 듣는 편이야.','게임이나 운동에서 이기는 걸 좋아해.','숫자와 사실로 정리하는 게 편해.','친구들이 서로 이해했으면 좋겠어.','새로운 게 있으면 직접 확인하는 편이야.','노트에 날짜와 시간을 적어 두는 습관이 있어.','친구와의 약속은 정말 중요하다고 생각해.','다른 의견도 존중하지만 내 생각은 내가 정해.','눈치 보지 않고 먼저 질문하는 편이야.','흩어진 정보를 연결해서 생각하는 걸 좋아해.','가능한 일부터 하나씩 해결하는 편이야.','무슨 말이든 확인부터 해야 안심돼.','여러 사람의 의견을 정리하는 편이야.','마음에 있는 말을 솔직하게 하는 편이야.','계획을 세워 차례대로 움직이는 게 좋아.'];
 function studentIntroLine(i){return '안녕, 나는 '+N[i]+'야. '+INTRO[i]}
 function studentInterviewLine(i, area, hasEvidence){
@@ -452,7 +492,11 @@ function skipDebate(){
   if(S.phase===which)debateEnd();
  } finally{autoDebate=false}
  const added=S.clues.filter(c=>c.public).length-before;
- S.line='남은 토론이 자동 진행되었습니다. '+(added?'새로 공개된 증거 '+added+'개는 증거 노트에서 확인할 수 있습니다. ':'증언은 사건 기록에서 확인할 수 있습니다. ')+(which==='am'?'이제 자유 조사를 시작합니다.':'이제 투표할 차례입니다.');
+ S.line=[
+  narratorSentences['skip-complete'],
+  added?'새로 공개된 증거 '+added+'개는 증거 노트에서 확인할 수 있습니다.':narratorSentences['skip-history'],
+  narratorSentences[which==='am'?'skip-morning':'skip-afternoon']
+ ].join(' ');
  log('토론 스킵: 추가 공개 증거 '+added+'개');render();speak();
 }
 function newTopic(){
@@ -564,9 +608,9 @@ function verdict(){S.phase='verdict';overlay='verdict';render()}
 function resolveVerdict(yes){let j=S.nominee,vs=alive().filter(i=>i!==j).map(i=>({i,yes:i===S.me?!!yes:score(i,j)>11||(S.lastVotes.some(v=>v.from===i&&v.to===j)&&Math.random()<.7)}));let y=vs.filter(v=>v.yes).length,n=vs.length-y,pass=y>vs.length/2;if(pass){S.p[j].alive=false;log('투표 결과: '+name(j)+' 탈락 — '+R[S.p[j].role])}else log('찬반 결과: '+name(j)+' 생존');S.verdict={j,vs,y,n,pass};S.phase='verdictResult';overlay='verdictResult';render();sound('bell')}
 function checkWin(){let m=mafs().length,c=alive().length-m;if(m===0||m>=c){S.winner=m===0?'citizen':'mafia';S.phase='end';overlay='end';render();sound('bell');return true}return false}
 function nightStart(){if(checkWin())return;S.night={done:false,out:null,actions:[]};sound('bell');phase('nightIntro',null,'밤이 찾아왔다. 모두 눈을 감아 주세요.',[opt('눈을 감는다','nightEyes')])}
-function sleep(){S.phase='nightAction';S.speaker=null;S.line='눈을 감은 채 자신의 차례를 기다린다. 다른 학생의 행동은 알 수 없다.';S.opts=[];S.em='';overlay='';render();speak()}
+function sleep(){S.phase='nightAction';S.speaker=null;S.line=narratorSentences['night-wait']+' '+narratorSentences['night-other-actions'];S.opts=[];S.em='';overlay='';render();speak()}
 function nightResolve(t){if(S.night.done)return;let a=alive(),m=S.me,ma=mafs(),victim=null,guards=[],actions=[];let leader=choose(ma);if(leader!=null){victim=live(m)&&own().role==='mafia'?t:best(leader,a.filter(i=>S.p[i].role!=='mafia'));actions.push({role:'mafia',actor:leader,target:victim,t:'공격 대상으로 '+name(victim)+' 지목'});S.lastAttack=leader}
-let privateLine='밤이 조용히 지나간다. 아직 다른 사람의 행동은 알 수 없다.';
+let privateLine=narratorSentences['night-quiet']+' '+narratorSentences['night-unseen'];
 for(let i of a.filter(i=>S.p[i].role==='doctor')){let j=i===m?t:choose(a.filter(k=>S.p[i].rel[k].t>=56))??choose(a);if(j!=null)guards.push(j);actions.push({role:'doctor',actor:i,target:j,t:name(j)+' 보호 선택'});if(i===m)privateLine=name(j)+'을(를) 보호하기로 했다. 다른 직업의 행동은 아직 알 수 없다.'}
 for(let i of a.filter(i=>S.p[i].role==='detective')){let pool=a.filter(j=>j!==i&&S.p[i].known[j]===undefined),j=i===m?t:best(i,pool.length?pool:a.filter(j=>j!==i));if(j==null)continue;let bad=S.p[j].role==='mafia';S.p[i].known[j]=bad;actions.push({role:'detective',actor:i,target:j,t:name(j)+' 조사 → '+(bad?'마피아':'마피아 아님')});if(i===m)privateLine='비밀 조사 결과: '+name(j)+'은(는) '+(bad?'마피아다.':'마피아가 아니다.')+' 이 결과는 나만 확인할 수 있다.'}
 if(live(m)&&own().role==='mafia')privateLine=name(victim)+'을(를) 공격 대상으로 선택했다. 보호 여부는 아침에 확인한다.';S.night.out=guards.includes(victim)?null:victim;S.night.done=true;S.night.actions=actions;for(let ac of actions)log(name(ac.actor)+' ('+R[ac.role]+') '+ac.t,true);if(victim!=null&&guards.includes(victim))log('밤에 '+name(victim)+'의 탈락이 보호로 방지됨',true);
