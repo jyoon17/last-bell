@@ -2969,8 +2969,8 @@ window.lastBellGeneratedVoices = {
   }
  },
  "주보인": {
-  "prefix": "generated/student-16-dsmTPO/voice",
-  "id": "d160f49c212c4bcf8db4f08f8289834f",
+  "prefix": "generated/student-16-vSNf20/voice",
+  "id": "6b3d2b8bca204e6bb188fb7ee93c975e",
   "direction": "중학교 학생, 독립적, 다수의 의견에도 휩쓸리지 않는다.",
   "directionOverride": "",
   "generatedDirection": "중학교 학생, 독립적, 다수의 의견에도 휩쓸리지 않는다.",
